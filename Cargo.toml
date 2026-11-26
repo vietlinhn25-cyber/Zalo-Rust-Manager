@@ -1,0 +1,58 @@
+[package]
+name = "zalo-manager"
+version = "1.0.0"
+edition = "2021"
+description = "Zalo-Rust - Zalo Multi-Account Manager (fully isolated, zero-destruction)"
+authors = ["Zalo-Rust"]
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "zalo-manager"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.28", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.28"
+rfd = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure-Rust image decoding for account avatars (PNG/JPEG/WebP only — no C/C++).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[build-dependencies]
+embed-resource = "2.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_Accessibility",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_Storage_FileSystem",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography",
+    # Required by `WTHelperGetProvSignerFromChain` / `WTHelperProvDataFromStateData`,
+    # which are gated behind both of these in the `windows` crate.
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

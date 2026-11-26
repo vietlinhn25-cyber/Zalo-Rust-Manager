@@ -1,0 +1,12 @@
+/target
+/dist
+# Local scratch build logs
+build_err.txt
+build_full.txt
+
+/target
+/dist
+*.exe
+build_err.txt
+build_full.txt
+build_notes.txt
