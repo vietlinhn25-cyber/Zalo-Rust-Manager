@@ -1,6 +1,6 @@
 # Zalo-Rust — Quản lý nhiều tài khoản Zalo (Rust)
 
-Ứng dụng desktop Windows chạy **không giới hạn số tài khoản Zalo PC, mỗi tài khoản cô lập hoàn toàn**, đồng thời đặt cửa sổ Win32 thật của từng Zalo ngay cạnh một thanh điều khiển mang phong cách Zalo, xây dựng bằng `eframe` / `egui`.
+Ứng dụng desktop Windows chạy **không giới hạn số tài khoản Zalo PC, mỗi tài khoản cô lập hoàn toàn**, đồng thời đặt cửa sổ Win32 thật của từng Zalo ngay cạnh một thanh điều khiển mang phong cách Zalo.
 
 ## Tổng quan nhanh
 
