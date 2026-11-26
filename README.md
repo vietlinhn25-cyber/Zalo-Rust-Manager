@@ -1,507 +1,352 @@
-# Zalo-Rust — Zalo Multi-Account Manager (Rust)
+# Zalo-Rust — Quản lý nhiều tài khoản Zalo (Rust)
 
-A native Windows desktop application that runs **unlimited, fully-isolated Zalo PC
-instances** concurrently and places their real Win32 windows neatly beside a
-Zalo-styled control bar built with `eframe`/`egui`.
+Ứng dụng desktop Windows chạy **không giới hạn số tài khoản Zalo PC, mỗi tài khoản cô lập hoàn toàn**, đồng thời đặt cửa sổ Win32 thật của từng Zalo ngay cạnh một thanh điều khiển mang phong cách Zalo, xây dựng bằng `eframe` / `egui`.
 
-## Safety guarantees (enforced in code)
+## Tổng quan nhanh
 
-| Rule | Status |
+```mermaid
+flowchart LR
+    A[Zalo-Rust<br/>thanh điều khiển] --> B[Tài khoản A<br/>thư mục dữ liệu riêng]
+    A --> C[Tài khoản B<br/>thư mục dữ liệu riêng]
+    A --> D[Tài khoản C<br/>thư mục dữ liệu riêng]
+    B --> E[Zalo.exe<br/>cửa sổ riêng]
+    C --> F[Zalo.exe<br/>cửa sổ riêng]
+    D --> G[Zalo.exe<br/>cửa sổ riêng]
+```
+
+| Muốn làm gì | Dùng gì |
 | --- | --- |
-| No file/folder deletion anywhere | `remove_file` / `remove_dir*` are never called |
-| No junctions or symlinks | only `create_dir_all` (plain directories) is used |
-| No "delete profile" button | UI offers only **"Mở thư mục"** (opens Explorer) |
-| No hard-coded storage root | the user picks any folder on any drive |
-| Strict path sandboxing | account names match `[a-zA-Z0-9_-]{1,40}` |
-| Zero C/C++ dependencies | pure JSON config; no `rusqlite` or native libs |
-| No admin rights required | everything runs under the current user's token |
+| Mở nhiều tài khoản cùng lúc | Nút **Mở** trên thẻ từng tài khoản |
+| Mở đúng một tài khoản bằng một cú nhấp đôi | **Tạo shortcut** ra Desktop |
+| Tự mở tài khoản sau khi đăng nhập Windows | Ô **Tự mở khi khởi động Windows** |
+| Tránh vòng lặp "Yêu cầu cập nhật ứng dụng" trên máy dùng Deep Freeze | Zalo lưu trong `_App` cùng ổ với dữ liệu |
+| Đóng Manager mà vẫn giữ Zalo chạy | Mặc định đã như vậy |
+| Xem nhật ký kỹ thuật | Tick **Hiện nhật ký chi tiết** |
 
-### The single documented exception
+## Cam kết an toàn (được ép buộc ngay trong mã nguồn)
 
-There is exactly **one** place where this application removes something that
-already exists, and it is not a file:
+| Quy tắc | Trạng thái |
+| --- | --- |
+| Không xóa tệp/thư mục ở bất kỳ đâu | `remove_file` / `remove_dir*` không bao giờ được gọi |
+| Không dùng junction hay symlink | Chỉ dùng `create_dir_all` (thư mục thường) |
+| Không có nút "xóa profile" | Giao diện chỉ có **"Mở thư mục"** (mở Explorer) |
+| Không cố định thư mục lưu trữ | Người dùng chọn thư mục bất kỳ trên ổ đĩa bất kỳ |
+| Kiểm soát đường dẫn chặt chẽ | Tên tài khoản khớp `[a-zA-Z0-9_-]{1,40}` |
+| Không phụ thuộc C/C++ | Cấu hình thuần JSON; không `rusqlite`, không thư viện native |
+| Không cần quyền admin | Mọi thao tác chạy dưới token của người dùng hiện tại |
 
-- `Tự mở khi khởi động Windows` registers the manager under
+### Ngoại lệ duy nhất được ghi nhận
+
+Chỉ có **một** chỗ gỡ bỏ thứ đã tồn tại, và thứ đó không phải tệp:
+
+- `Tự mở khi khởi động Windows` đăng ký Manager tại
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ZaloRust`.
-- When the **last** account is un-flagged, the feature has nothing left to do, so
-  the app deletes **only its own value** `ZaloRust` from that key.
+- Khi tài khoản **cuối cùng** bị bỏ tick, tính năng không còn việc gì để làm, nên **chỉ giá trị riêng** `ZaloRust` bị xóa khỏi khóa đó.
 
-Nothing else in that key or anywhere in the registry is read for writing, moved
-or removed, and the key itself is left in place. No file is ever deleted, and
-the account folders under the storage root are never removed.
+Không có giá trị nào khác trong khóa này hay ở bất kỳ nơi nào của registry bị ghi, di chuyển hoặc xóa; bản thân khóa được giữ nguyên. Không tệp nào bị xóa, và các thư mục tài khoản trong thư mục lưu trữ không bao giờ bị gỡ.
 
-## CLI flags
+## Tham số dòng lệnh (CLI)
 
-The manager accepts a small, strictly validated command line. It exists so a
-Desktop shortcut or the Windows `Run` entry can open one exact account.
+Dòng lệnh nhỏ gọn, được kiểm tra nghiêm ngặt. Mục đích: để shortcut ngoài Desktop hoặc mục `Run` của Windows mở đúng một tài khoản.
 
-| Flag | Meaning |
+| Tham số | Ý nghĩa |
 | --- | --- |
-| `--launch <account>` | Open exactly this account. The name must pass the same whitelist as the UI (`[a-zA-Z0-9_-]{1,40}`). If a manager is already running, the request is forwarded to it. |
-| `--autostart` | Open every account whose `Tự mở khi khởi động Windows` box is ticked. Used by the `Run` entry. |
-| `--minimized` | Only valid together with `--autostart`. Minimize the manager once every account has been opened (or a failure has been reported). |
+| `--launch <account>` | Mở đúng tài khoản này. Tên phải qua cùng danh sách cho phép như giao diện (`[a-zA-Z0-9_-]{1,40}`). Nếu một Manager đang chạy sẵn, yêu cầu được chuyển tiếp cho Manager đó. |
+| `--autostart` | Mở mọi tài khoản đã tick ô `Tự mở khi khởi động Windows`. Dùng cho mục `Run`. |
+| `--minimized` | Chỉ hợp lệ khi đi kèm `--autostart`. Thu nhỏ Manager sau khi mọi tài khoản đã được mở (hoặc sau khi lỗi đã được báo). |
 
-Unknown flags, a missing flag value, or an invalid account name show a
-Vietnamese error and exit **without creating any file or folder**.
+Tham số lạ, thiếu giá trị của tham số, hoặc tên tài khoản không hợp lệ đều hiện thông báo lỗi tiếng Việt rồi thoát, **không tạo bất kỳ tệp hay thư mục nào**.
 
-## Features
+## Tính năng
 
-- **Custom storage root** chosen via the native folder picker; remembered in
-  `%LOCALAPPDATA%\Zalo-Rust\config.json`.
-- **Official Zalo.exe auto-detection** — picks the largest `Zalo.exe` under the
-  real `%LOCALAPPDATA%\Programs\Zalo` tree (skips the outer launcher stub, so
-  auto-update keeps working). A custom path can be set manually.
-- **Full data isolation** per account with `--user-data-dir` plus redirected
-  `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`, all pointing inside
-  `<storage_root>\<name>`.
-- **No reparenting** — every `Zalo.exe` window stays a normal top-level Windows
-  window: **no `SetParent`, no chrome stripping**, so Minimize / Maximize /
-  resize and the native Snap system all keep working. Zalo-Rust's own window is
-  a standard desktop window and is never moved or resized by the manager.
-- **A single `SetWindowPos` per switch** — selecting an account launches it (if
-  needed) and raises its window. Nothing is moved per frame, so there is zero
-  flicker and no cross-process message coupling.
-- **Avatars** — auto-detects the cached Zalo avatar inside each profile, or the
-  user can pick a custom image. Decoded once into an egui texture and drawn in
-  the account card (never re-decoded per frame). This is read-only.
-- **Smart folder filter** — internal folders (`Data`, `Local`, `Roaming`,
-  `TaiLieu`, `ZaloData`, `AppData`, `Downloads`, `Documents`, `_App`) are ignored
-  when scanning the storage root.
-- **Zalo-styled UI** — a blue toolbar with Vietnamese system fonts and one card
-  per account (avatar, status badge, controls).
-- **Tạo shortcut (Desktop shortcut per account)** — writes
-  `Zalo - <alias or name>.lnk` to the real Desktop. The link runs the manager
-  with `--launch <account>`, so double-clicking it opens **exactly that account**.
-  The shortcut is read back and verified after writing; a failure is reported
-  instead of leaving a link that silently does nothing.
-- **Tự mở khi khởi động Windows (per-account autostart)** — tick the box on the
-  accounts that should come up after you sign in. Exactly the ticked accounts are
-  opened, one after another, a few seconds apart. The window is minimized only
-  after every account has been opened; if one fails, the window stays up so the
-  problem is visible.
-- **Zalo on the storage drive (`_App`)** — install, select and roll back official
-  Zalo PC builds entirely on the same drive as your account data, so Deep Freeze
-  reverting `C:` cannot trap you in Zalo's "Yêu cầu cập nhật ứng dụng" loop. See
-  [Keeping Zalo on the storage drive](#keeping-zalo-on-the-storage-drive).
-- **A card that never lies about the launch** — the status badge follows a real
-  state machine (`Đang khởi động` → `Đang chạy` / `Đã thoát` / `Đang chạy nhưng
-  chưa thấy cửa sổ`). A launch that dies shows **the exit code and the last Zalo
-  log lines**; a tree that stays alive with no window (after 30 s) offers
-  **“Hiện cửa sổ”** (finds the window even if it is hidden, minimized or off the
-  screen, and brings it back to the primary monitor) and **“Dừng”**. **“Xong”**
-  acknowledges a real exit so the card returns to `Đã dừng`. This is why the card
-  can no longer sit on the yellow "Đang khởi động" forever. See
-  [The launch log and the status states](#the-launch-log-and-the-status-states).
-- **A launch log you can actually read** — every launch appends one block to
-  `zalo-launch.log` (next to the config, or next to the exe in portable mode) with
-  the exact `Zalo.exe` path, the arguments, the three environment redirections and
-  the PID, plus one outcome block per terminal event with the reason and exit code.
-  It rotates by **renaming** to `.1`, `.2`, … past 256 KB — nothing is ever deleted.
-- **Install completeness check** — before launching, the manager verifies the
-  managed copy actually has its Electron runtime (`icudtl.dat`, `resources.pak`,
-  the `*.dll`s, `locales\`, `resources\app.asar`, …). A half-deleted copy is
-  **refused with a clear reason** (and renamed aside) instead of crashing with no
-  window, and the same check gates the "already up to date" fast path.
-- **External exits are noticed** — the UI keeps a light poll while any account is
-  tracked, so closing Zalo (or a crash) moves the card to `Đã thoát` within about a
-  second, with the exit code.
-- **Zalo outlives the manager** — accounts are launched **fully detached** (own
-  process group, no pipes, no kill-capable handle). Closing Zalo-Rust leaves Zalo
-  running; reopening it **re-discovers** the still-running processes by their
-  `--user-data-dir` and shows `Đang chạy` again — no duplicate launch. **"Dừng"**
-  still ends exactly one account's tree. A single opt-in setting,
-  **"Đóng Zalo khi thoát Manager"**, restores "close everything on exit".
-  See [Closing the manager and Zalo](#closing-the-manager-and-zalo).
-- **A quiet, readable panel** — the Zalo panel is compact by default; all the
-  technical detail (exe, args, env, PIDs, log lines) appears only when
-  **"Hiện nhật ký chi tiết"** is ticked. The log records **transitions**, not
-  polls, and collapses repeated identical lines with a `(xN)` counter.
+- **Thư mục lưu trữ tùy chọn** — chọn bằng hộp thoại thư mục của Windows, ghi nhớ trong `%LOCALAPPDATA%\Zalo-Rust\config.json`.
+- **Tự dò `Zalo.exe` chính thức** — chọn `Zalo.exe` lớn nhất trong cây `%LOCALAPPDATA%\Programs\Zalo` thật (bỏ qua launcher ngoài cùng nên tự cập nhật vẫn hoạt động). Có thể đặt đường dẫn tùy chỉnh thủ công.
+- **Cô lập dữ liệu hoàn toàn** cho từng tài khoản bằng `--user-data-dir`, cộng với việc chuyển hướng `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`, tất cả trỏ vào `<storage_root>\<n>`.
+- **Không đổi cửa sổ cha** — mọi cửa sổ `Zalo.exe` vẫn là cửa sổ top-level bình thường của Windows: **không `SetParent`, không bóc viền cửa sổ**, nên Thu nhỏ / Phóng to / đổi kích thước và hệ thống Snap gốc đều dùng bình thường. Cửa sổ của Zalo-Rust là cửa sổ desktop chuẩn, không bị di chuyển hay đổi kích thước.
+- **Mỗi lần chuyển tài khoản chỉ một lệnh `SetWindowPos`** — chọn tài khoản là mở (nếu cần) và đưa cửa sổ lên trước. Không có thao tác di chuyển theo từng khung hình, nên không giật hình và không có ghép nối thông điệp giữa các tiến trình.
+- **Avatar** — tự dò avatar Zalo đã cache trong từng profile, hoặc chọn ảnh tùy ý. Giải mã một lần thành texture egui và vẽ trên thẻ tài khoản (không giải mã lại mỗi khung hình). Chỉ đọc, không ghi.
+- **Lọc thư mục thông minh** — các thư mục nội bộ (`Data`, `Local`, `Roaming`, `TaiLieu`, `ZaloData`, `AppData`, `Downloads`, `Documents`, `_App`) bị bỏ qua khi quét thư mục lưu trữ.
+- **Giao diện phong cách Zalo** — thanh công cụ xanh, phông chữ tiếng Việt của hệ thống, mỗi tài khoản một thẻ (avatar, huy hiệu trạng thái, nút điều khiển).
+- **Tạo shortcut (shortcut Desktop cho từng tài khoản)** — ghi `Zalo - <alias hoặc tên>.lnk` ra Desktop thật. Shortcut chạy Manager với `--launch <account>`, nên nhấp đôi là mở **đúng tài khoản đó**. Shortcut được đọc lại để kiểm chứng sau khi ghi; nếu lỗi sẽ báo rõ, không để lại một liên kết im lặng không làm gì.
+- **Tự mở khi khởi động Windows (autostart theo từng tài khoản)** — tick ô ở những tài khoản cần tự lên sau khi đăng nhập. Đúng các tài khoản đã tick được mở lần lượt, cách nhau vài giây. Cửa sổ chỉ thu nhỏ sau khi mọi tài khoản đã mở xong; nếu có tài khoản lỗi, cửa sổ vẫn hiện để thấy được vấn đề.
+- **Zalo trên ổ lưu trữ (`_App`)** — cài, chọn và quay lui các bản Zalo PC chính thức ngay trên cùng ổ với dữ liệu tài khoản, nên Deep Freeze khôi phục ổ `C:` cũng không làm kẹt trong vòng lặp "Yêu cầu cập nhật ứng dụng" của Zalo. Xem [Giữ Zalo trên ổ đĩa lưu trữ](#giữ-zalo-trên-ổ-đĩa-lưu-trữ).
+- **Thẻ luôn báo đúng trạng thái khởi chạy** — huy hiệu trạng thái đi theo một máy trạng thái thật (`Đang khởi động` → `Đang chạy` / `Đã thoát` / `Đang chạy nhưng chưa thấy cửa sổ`). Lần chạy bị chết sẽ hiện **mã thoát và những dòng log cuối của Zalo**; cây tiến trình còn sống nhưng không có cửa sổ (sau 30 giây) sẽ có nút **"Hiện cửa sổ"** (tìm cửa sổ kể cả khi bị ẩn, thu nhỏ hoặc nằm ngoài màn hình, rồi đưa về màn hình chính) và **"Dừng"**. Nút **"Xong"** xác nhận một lần thoát thật để thẻ về `Đã dừng`. Nhờ vậy thẻ không còn kẹt mãi ở trạng thái vàng "Đang khởi động". Xem [Nhật ký khởi chạy và các trạng thái](#nhật-ký-khởi-chạy-và-các-trạng-thái).
+- **Nhật ký khởi chạy đọc được thật sự** — mỗi lần chạy ghi thêm một khối vào `zalo-launch.log` (cạnh tệp cấu hình, hoặc cạnh tệp exe ở chế độ portable) gồm đường dẫn `Zalo.exe` chính xác, các tham số, ba biến môi trường chuyển hướng và PID; mỗi sự kiện kết thúc có thêm một khối kết quả với lý do và mã thoát. Tệp được xoay vòng bằng cách **đổi tên** thành `.1`, `.2`, … khi vượt 256 KB — không có gì bị xóa.
+- **Kiểm tra bản cài đầy đủ** — trước khi chạy, bản được quản lý được kiểm tra xem có đủ runtime Electron không (`icudtl.dat`, `resources.pak`, các tệp `*.dll`, `locales\`, `resources\app.asar`, …). Bản bị xóa dở sẽ **bị từ chối kèm lý do rõ ràng** (và được đổi tên sang bên) thay vì chạy rồi chết không có cửa sổ; cùng phép kiểm tra này cũng chặn đường tắt "đã là bản mới nhất".
+- **Phát hiện Zalo thoát từ bên ngoài** — giao diện giữ một nhịp kiểm tra nhẹ khi còn tài khoản đang được theo dõi, nên đóng Zalo (hoặc Zalo bị crash) sẽ chuyển thẻ sang `Đã thoát` trong khoảng một giây, kèm mã thoát.
+- **Zalo sống lâu hơn Manager** — tài khoản được khởi chạy **tách hoàn toàn** (nhóm tiến trình riêng, không pipe, không giữ handle nào có thể kill). Đóng Zalo-Rust thì Zalo vẫn chạy; mở lại sẽ **nhận diện lại** các tiến trình còn sống qua `--user-data-dir` và hiện `Đang chạy` — không mở trùng. **"Dừng"** vẫn chỉ kết thúc cây tiến trình của đúng một tài khoản. Một tùy chọn duy nhất, **"Đóng Zalo khi thoát Manager"**, đưa lại hành vi "thoát là đóng hết". Xem [Đóng Manager và Zalo](#đóng-manager-và-zalo).
+- **Bảng thông tin gọn, dễ đọc** — bảng Zalo mặc định gọn; mọi chi tiết kỹ thuật (exe, tham số, biến môi trường, PID, dòng log) chỉ hiện khi tick **"Hiện nhật ký chi tiết"**. Nhật ký ghi **chuyển trạng thái**, không ghi theo mỗi lần thăm dò, và gộp các dòng giống nhau liên tiếp thành một dòng có bộ đếm `(xN)`.
 
-## Keeping Zalo on the storage drive
+## Giữ Zalo trên ổ đĩa lưu trữ
 
-### The problem this solves
+### Vấn đề cần giải quyết
 
-Deep Freeze (and any restore-on-reboot setup) **reverts `C:` on every restart**.
-A Zalo PC installed on `C:` loses its program files each reboot, and the next
-launch shows *"Yêu cầu cập nhật ứng dụng"* — a loop you cannot escape. The fix is
-to keep the Zalo **application** on the same persistent drive as your account
-data, and to update it from the manager itself.
+Deep Freeze (và mọi cơ chế khôi phục khi khởi động lại) **trả ổ `C:` về trạng thái cũ sau mỗi lần khởi động lại**. Zalo PC cài trên `C:` mất tệp chương trình sau mỗi lần reboot, và lần chạy kế tiếp hiện *"Yêu cầu cập nhật ứng dụng"* — một vòng lặp không thoát ra được. Cách giải: đặt **phần ứng dụng** Zalo trên cùng ổ bền vững với dữ liệu tài khoản, và cập nhật ngay từ Manager.
 
-### What lives where
+### Cái gì nằm ở đâu
 
-Everything the manager owns sits under your **storage root** (the folder you
-picked, e.g. `D:\Zalo_Data`):
+Mọi thứ do Manager quản lý đều nằm trong **thư mục lưu trữ** (thư mục đã chọn, ví dụ `D:\Zalo_Data`):
 
 ```
 <storage root>\
-  _App\                          <- managed Zalo, never scanned as an account
-    Zalo-<version>\              <- one folder per installed version
-      Zalo.exe                   <- outer launcher stub (small)
-      Zalo-<version>\Zalo.exe    <- the real Zalo binary (~240 MB)
-      resources\  locales\  plugins\  ...  (the rest of the install)
-    _downloads\                  <- ZaloSetup-x64-<version>.exe (kept forever)
-    _staging\<timestamp>\        <- work area during an install
-    _failed_<timestamp>\         <- an install that failed verification (kept)
-  <account folders>              <- your account data, never touched by updates
+  _App\                          <- Zalo được quản lý, không bao giờ bị quét như một tài khoản
+    Zalo-<version>\              <- mỗi phiên bản đã cài một thư mục
+      Zalo.exe                   <- launcher ngoài cùng (nhỏ)
+      Zalo-<version>\Zalo.exe    <- file Zalo thật (~240 MB)
+      resources\  locales\  plugins\  ...  (phần còn lại của bản cài)
+    _downloads\                  <- ZaloSetup-x64-<version>.exe (giữ vĩnh viễn)
+    _staging\<timestamp>\        <- vùng làm việc trong lúc cài
+    _failed_<timestamp>\         <- bản cài không qua kiểm tra (được giữ lại)
+  <thư mục tài khoản>            <- dữ liệu tài khoản, cập nhật không bao giờ đụng tới
 ```
 
-`_App` is on the internal ignore-list, so it is **never** mistaken for an account
-folder. Per-account profile folders are never touched by an update.
+`_App` nằm trong danh sách bỏ qua nội bộ, nên **không bao giờ** bị nhầm với thư mục tài khoản. Thư mục profile của từng tài khoản không bị đụng tới khi cập nhật.
 
-### Update flow
+### Luồng cập nhật
 
-1. The manager asks the official server for the latest x64 build with a single
-   `HEAD` request to `https://zalo.me/download/zalo-pc?client_type=windows&os_version=10.0&arch=x64`.
-   The version is read from the redirect's file name — **no 240 MB download is
-   needed to learn the version**.
-2. It checks free space on the storage drive (it wants the installer size × 3,
-   stated in the UI) and downloads `ZaloSetup-x64-<version>.exe` into
-   `_App\_downloads`, streaming to a `.part` file and renaming on completion.
-3. It verifies the **Authenticode signature** and requires the publisher to be
-   `VNG GROUP JSC`. A wrong or missing signature is refused outright.
-4. It runs the installer **silently** (`/S /D=<staging>`) with `TEMP`, `TMP`,
-   `LOCALAPPDATA`, `APPDATA` and `USERPROFILE` redirected into the staging
-   scratch, so the installer's incidental writes land on the storage drive.
-5. It **smoke-tests** the freshly installed `Zalo.exe` with a throwaway profile:
-   the process tree must come up and show a real window (an error dialog fails
-   the test). Only the processes it started are terminated.
-6. Only after all checks pass is the staging folder renamed to `Zalo-<version>`,
-   and the version becomes the one the manager launches. If any step fails, the
-   new folder is renamed to `_failed_<timestamp>` and the previous version is
-   kept.
+```mermaid
+flowchart TD
+    A[1. HEAD lấy phiên bản mới nhất] --> B[2. Kiểm tra dung lượng trống<br/>tải ZaloSetup về _downloads]
+    B --> C[3. Xác minh chữ ký Authenticode<br/>publisher = VNG GROUP JSC]
+    C --> D[4. Cài im lặng vào _staging]
+    D --> E[5. Smoke test: chạy thử profile tạm]
+    E --> F{Đạt hết?}
+    F -- Có --> G[6. Đổi tên staging thành Zalo-version<br/>phiên bản mới được dùng để chạy]
+    F -- Không --> H[Đổi tên thành _failed_timestamp<br/>giữ nguyên phiên bản cũ]
+```
 
-You can always go back: the **"Phiên bản Zalo"** dropdown lists every installed
-version, and picking one makes the manager launch it.
+1. Hỏi máy chủ chính thức về bản x64 mới nhất bằng đúng một request `HEAD` tới `https://zalo.me/download/zalo-pc?client_type=windows&os_version=10.0&arch=x64`. Phiên bản được đọc từ tên tệp trong redirect — **không cần tải 240 MB chỉ để biết phiên bản**.
+2. Kiểm tra dung lượng trống trên ổ lưu trữ (cần kích thước bộ cài × 3, giao diện có ghi rõ) và tải `ZaloSetup-x64-<version>.exe` vào `_App\_downloads`, ghi dần vào tệp `.part` rồi đổi tên khi tải xong.
+3. Xác minh **chữ ký Authenticode** và yêu cầu publisher là `VNG GROUP JSC`. Chữ ký sai hoặc thiếu bị từ chối ngay.
+4. Chạy bộ cài **im lặng** (`/S /D=<staging>`) với `TEMP`, `TMP`, `LOCALAPPDATA`, `APPDATA` và `USERPROFILE` được chuyển hướng vào vùng nháp của staging, để các thao tác ghi phụ của bộ cài đều rơi vào ổ lưu trữ.
+5. **Smoke test** bản `Zalo.exe` vừa cài bằng một profile dùng một lần: cây tiến trình phải lên được và hiện cửa sổ thật (hộp thoại lỗi coi là trượt). Chỉ những tiến trình do chính bước này khởi chạy mới bị kết thúc.
+6. Chỉ khi mọi kiểm tra đều đạt, thư mục staging mới được đổi tên thành `Zalo-<version>` và phiên bản đó trở thành bản được dùng để chạy. Nếu bất kỳ bước nào lỗi, thư mục mới được đổi tên thành `_failed_<timestamp>` và phiên bản trước vẫn được giữ.
 
-### Automatic pre-flight before every launch
+Luôn có thể quay lại bản cũ: danh sách thả xuống **"Phiên bản Zalo"** liệt kê mọi phiên bản đã cài, chọn bản nào thì bản đó được dùng để chạy.
 
-Every launch path — the **"Mở"** button, the `--launch` shortcut, autostart, and
-a forwarded pipe request — first runs a **pre-flight** so the account always opens
-on a current build:
+### Kiểm tra tự động trước mỗi lần chạy
 
-1. Resolve the executable the launch *would* use (managed version, or your
-   custom path).
-2. Read its **real** version (the nested Electron `Zalo.exe`'s `FileVersion`, or
-   the `Zalo-<version>` folder name).
-3. Ask the official server for the latest version — a `HEAD` request, cached for
-   one hour. If the network is down and a cached answer exists, the cache is used.
+Mọi đường mở tài khoản — nút **"Mở"**, shortcut `--launch`, autostart, và yêu cầu chuyển tiếp qua pipe — đều chạy **kiểm tra trước (pre-flight)** để tài khoản luôn mở trên bản mới:
 
-Then one of:
+1. Xác định tệp thực thi *sẽ* được dùng (bản được quản lý, hoặc đường dẫn tùy chỉnh).
+2. Đọc phiên bản **thật** của nó (`FileVersion` của `Zalo.exe` Electron lồng bên trong, hoặc tên thư mục `Zalo-<version>`).
+3. Hỏi máy chủ chính thức phiên bản mới nhất — request `HEAD`, cache trong một giờ. Nếu mất mạng mà đã có đáp án trong cache thì dùng cache.
 
-* **Up to date.** Launch immediately.
-* **Outdated (or nothing managed yet).** Run the full update automatically (the
-  same download → verify → install → smoke → promote flow above), showing a
-  modal *"Đang cập nhật Zalo lên &lt;version&gt;…"* overlay with a **"Hủy cập nhật"**
-  button, then open the account on the new version.
-* **Update failed (offline, bad signature, install error…).** Block *that* launch
-  with a clear Vietnamese reason and offer **"Thử lại"**. The fallback
-  **"Mở bằng bản hiện có"** is offered **only** when the existing version is *not*
-  known to be outdated.
+Sau đó rơi vào một trong các trường hợp:
 
-The switch is the config field **`auto_update_on_outdated`** (default **`true`**).
-Setting it to `false` makes an outdated launch **block** with a pointer to the
-manual **"Cập nhật Zalo"** button instead of updating silently. The manual
-"Kiểm tra" / "Cập nhật Zalo" buttons and the version dropdown remain available.
+| Tình huống | Kết quả |
+| --- | --- |
+| **Đã mới nhất** | Mở ngay. |
+| **Cũ (hoặc chưa có bản nào được quản lý)** | Tự chạy cập nhật đầy đủ (tải → xác minh → cài → smoke → nâng cấp như trên), hiện lớp phủ *"Đang cập nhật Zalo lên &lt;version&gt;…"* kèm nút **"Hủy cập nhật"**, rồi mở tài khoản trên bản mới. |
+| **Cập nhật thất bại (offline, chữ ký sai, lỗi cài…)** | Chặn lần mở *đó* kèm lý do tiếng Việt rõ ràng và nút **"Thử lại"**. Phương án dự phòng **"Mở bằng bản hiện có"** chỉ xuất hiện khi bản hiện có *không* bị biết là đã cũ. |
 
-When the latest version **cannot be determined** (offline, no cache), the manager
-never blocks a launch whose version is already the highest installed one — it only
-blocks when *no* usable version exists at all, or the chosen one is known outdated.
+Công tắc điều khiển là trường cấu hình **`auto_update_on_outdated`** (mặc định **`true`**). Đặt `false` thì lần mở với bản cũ sẽ **bị chặn** kèm chỉ dẫn tới nút **"Cập nhật Zalo"** thủ công thay vì cập nhật âm thầm. Các nút "Kiểm tra" / "Cập nhật Zalo" thủ công và danh sách phiên bản vẫn dùng được.
 
-### A custom `Zalo.exe` that is older than the latest official build
+Khi **không xác định được** phiên bản mới nhất (offline, không có cache), lần mở với bản đã là cao nhất trong số đã cài sẽ không bao giờ bị chặn — chỉ chặn khi *không có* phiên bản dùng được nào, hoặc bản được chọn đã biết là cũ.
 
-If you have pointed the manager at your own `Zalo.exe` and it is **strictly older**
-than the latest official build, the manager does **not** launch it. It keeps your
-stored path, falls back to the newest managed version, and shows a one-time toast
-explaining why. A custom path that is **the same as or newer than** the latest is
-honoured as-is. An old `D:\Zalo` (for example `24.10.1`) is never auto-selected.
+### `Zalo.exe` tùy chỉnh cũ hơn bản chính thức mới nhất
 
-### Reactive safety net (Zalo's own update prompt)
+Nếu đường dẫn `Zalo.exe` tự chọn **cũ hơn hẳn** bản chính thức mới nhất thì bản đó **không** được chạy. Đường dẫn đã lưu vẫn được giữ, hệ thống lùi về bản được quản lý mới nhất và hiện một thông báo (toast) một lần để giải thích. Đường dẫn tùy chỉnh **bằng hoặc mới hơn** bản mới nhất được dùng nguyên trạng. Thư mục `D:\Zalo` cũ (ví dụ `24.10.1`) không bao giờ được tự động chọn.
 
-Even after launching, the manager watches the new Zalo process for ~20 s. If Zalo
-itself shows its *"Yêu cầu cập nhật ứng dụng"* prompt, the manager stops **only**
-that tracked instance, runs the update, and relaunches the same account **once**.
-If the prompt appears again the launch fails with a clear reason. The manager
-**never** clicks Zalo's *"Tải bản mới"* and never lets Zalo's own updater run.
+### Lưới an toàn phản ứng (lời nhắc cập nhật của chính Zalo)
 
-> **Detection, honestly stated.** The real Zalo window is Electron
-> (`Chrome_WidgetWin_1`); its web content is **not** exposed to UI Automation on a
-> normal desktop, and the window title is just `"Zalo"`. So detection is layered:
-> the **primary** signal is Zalo's own **native log**
-> (`<account>\AppData\Roaming\ZaloData\log.log` / `startup.log`), read as a plain
-> file; the window/control text match is a secondary fallback. See
-> `UPDATE_REPORT.md` for the measurements and the one phrase that stays
-> *unverified*.
+Ngay cả sau khi chạy, tiến trình Zalo mới vẫn được theo dõi trong khoảng 20 giây. Nếu Zalo tự hiện lời nhắc *"Yêu cầu cập nhật ứng dụng"*, **chỉ** phiên bản đang theo dõi đó bị dừng, cập nhật được chạy, và đúng tài khoản đó được mở lại **một lần**. Nếu lời nhắc xuất hiện lần nữa thì lần mở thất bại kèm lý do rõ ràng. Nút *"Tải bản mới"* của Zalo **không bao giờ** được bấm hộ, và trình cập nhật riêng của Zalo không bao giờ được cho chạy.
 
-### The launch log and the status states
+> **Nói thật về việc phát hiện.** Cửa sổ Zalo thật là Electron (`Chrome_WidgetWin_1`); nội dung web bên trong **không** lộ ra cho UI Automation trên desktop thường, và tiêu đề cửa sổ chỉ là `"Zalo"`. Vì vậy việc phát hiện đi theo nhiều lớp: tín hiệu **chính** là **log gốc của Zalo** (`<account>\AppData\Roaming\ZaloData\log.log` / `startup.log`), đọc như một tệp thường; so khớp chữ trên cửa sổ/điều khiển chỉ là phương án phụ. Xem `UPDATE_REPORT.md` để biết các số đo và một cụm từ vẫn *chưa được xác minh*.
 
-Every launch is recorded, and the card shows the true state instead of guessing.
+### Nhật ký khởi chạy và các trạng thái
 
-**Status states.**
+Mọi lần khởi chạy đều được ghi lại, và thẻ hiển thị trạng thái thật thay vì đoán.
 
-| Badge | Meaning | What you can do |
+**Các trạng thái.**
+
+```mermaid
+flowchart LR
+    S[Đang khởi động<br/>30 giây đầu] -->|có cửa sổ| R[Đang chạy]
+    S -->|sau 30 giây vẫn không có cửa sổ| N[Đang chạy nhưng<br/>chưa thấy cửa sổ]
+    S -->|tiến trình chết| X[Đã thoát]
+    R -->|tự thoát / bị kill| X
+    N -->|Hiện cửa sổ| R
+    R -->|Dừng| D[Đã dừng]
+    N -->|Dừng| D
+    X -->|Xong| D
+```
+
+| Huy hiệu | Ý nghĩa | Có thể làm gì |
 | --- | --- | --- |
-| `Đang khởi động` | The process is up but no window yet (first 30 s). | wait |
-| `Đang chạy` | A window exists. | `Dừng`, or switch to it |
-| `Đang chạy nhưng chưa thấy cửa sổ` | The process tree is alive but no window appeared after 30 s. | **`Hiện cửa sổ`**, `Dừng` |
-| `Đã thoát` | The process exited on its own (or was killed). | read the exit code / reason, **`Xong`** to acknowledge |
+| `Đang khởi động` | Tiến trình đã lên nhưng chưa có cửa sổ (30 giây đầu). | chờ |
+| `Đang chạy` | Đã có cửa sổ. | `Dừng`, hoặc chuyển sang cửa sổ đó |
+| `Đang chạy nhưng chưa thấy cửa sổ` | Cây tiến trình còn sống nhưng không có cửa sổ nào sau 30 giây. | **`Hiện cửa sổ`**, `Dừng` |
+| `Đã thoát` | Tiến trình tự thoát (hoặc bị kill). | xem mã thoát / lý do, bấm **`Xong`** để xác nhận |
 
-* **`Mở`** is only enabled when nothing is running for that account.
-* **`Dừng`** ends **every** Zalo process of that account and returns the card to
-  `Đã dừng` — it is an explicit stop, so it is **not** reported as an "exit".
-* **`Xong`** dismisses an `Đã thoát` notice (the run is over; the card goes back to
-  `Đã dừng`).
-* **`Hiện cửa sổ`** searches for the account's Zalo window — including hidden,
-  minimized or **off-screen** ones — restores it, and moves it onto the primary
-  monitor if it intersects no monitor at all.
+* **`Mở`** chỉ bật khi tài khoản đó không có gì đang chạy.
+* **`Dừng`** kết thúc **mọi** tiến trình Zalo của tài khoản đó và đưa thẻ về `Đã dừng` — đây là dừng chủ động nên **không** bị tính là "thoát".
+* **`Xong`** tắt thông báo `Đã thoát` (lần chạy đã kết thúc; thẻ về `Đã dừng`).
+* **`Hiện cửa sổ`** tìm cửa sổ Zalo của tài khoản — kể cả cửa sổ bị ẩn, thu nhỏ hoặc **nằm ngoài màn hình** — khôi phục nó, và đưa về màn hình chính nếu nó không giao với màn hình nào.
 
-**The "Zalo" panel is compact by default.** It shows the app name, version and
-size, one short status line per account, the latest-version / "Sẵn sàng" line, the
-action buttons, the portable note and **Đóng** — nothing else. Everything
-technical (the resolved `Zalo.exe` path, arguments, environment redirections,
-PIDs, the `zalo-launch.log` path and its recent lines) is hidden behind the
-**"Hiện nhật ký chi tiết"** checkbox and only *built* when that box is on, so there
-is no per-frame diagnostic work when it is off. The checkbox state is saved to
-`config.json` (`zalo_panel_show_log`). With it on, the last ~200 log lines appear
-in a fixed-height, scroll-to-bottom area with **Sao chép** and **Mở file log**
-buttons. The panel never grows taller than the window.
+**Bảng "Zalo" mặc định gọn.** Chỉ hiện tên ứng dụng, phiên bản và dung lượng, một dòng trạng thái ngắn cho mỗi tài khoản, dòng phiên bản mới nhất / "Sẵn sàng", các nút thao tác, ghi chú portable và **Đóng** — không có gì khác. Toàn bộ phần kỹ thuật (đường dẫn `Zalo.exe` đã xác định, tham số, biến môi trường chuyển hướng, PID, đường dẫn `zalo-launch.log` và các dòng gần nhất) nằm sau ô **"Hiện nhật ký chi tiết"** và chỉ được *dựng* khi ô này bật, nên khi tắt thì không có công việc chẩn đoán nào chạy theo từng khung hình. Trạng thái ô được lưu vào `config.json` (`zalo_panel_show_log`). Khi bật, khoảng 200 dòng log cuối hiện trong khung có chiều cao cố định, tự cuộn xuống cuối, kèm nút **Sao chép** và **Mở file log**. Bảng không bao giờ cao hơn cửa sổ.
 
-**The launch log.** One block is appended per launch to `zalo-launch.log`:
+**Nhật ký khởi chạy.** Mỗi lần chạy ghi thêm một khối vào `zalo-launch.log`:
 
-* next to `config.json` when the manager runs normally
-  (`%LOCALAPPDATA%\Zalo-Rust\zalo-launch.log`), or
-* next to `zalo-manager.exe` in portable mode.
+* cạnh `config.json` khi chạy bình thường (`%LOCALAPPDATA%\Zalo-Rust\zalo-launch.log`), hoặc
+* cạnh `zalo-manager.exe` ở chế độ portable.
 
-Each launch block records the **exact `Zalo.exe` path**, the **arguments**
-(e.g. `--user-data-dir=…`), the **environment redirections**
-(`USERPROFILE` / `APPDATA` / `LOCALAPPDATA`) and the **PID**. When a launch ends,
-one outcome block is appended with the reason and the exit code (for example
-`Zalo đã thoát ngay sau khi chạy (mã thoát -1).`). The same detail — exe, args,
-PIDs, exit code and the last Zalo log lines — is shown in the card's **“Chi tiết”**
-panel and the status bar.
+Mỗi khối khởi chạy ghi **đường dẫn `Zalo.exe` chính xác**, **tham số** (ví dụ `--user-data-dir=…`), **các biến môi trường chuyển hướng** (`USERPROFILE` / `APPDATA` / `LOCALAPPDATA`) và **PID**. Khi lần chạy kết thúc, một khối kết quả được ghi thêm với lý do và mã thoát (ví dụ `Zalo đã thoát ngay sau khi chạy (mã thoát -1).`). Cùng thông tin đó — exe, tham số, PID, mã thoát và các dòng log cuối của Zalo — hiện trong bảng **"Chi tiết"** của thẻ và trên thanh trạng thái.
 
-**The log records transitions, not polls.** A line is written when an account's
-state actually changes (`Đang khởi động → Đang chạy`, `→ Đã thoát`, an error, an
-update step), never on a periodic refresh. Consecutive identical lines are
-collapsed into one entry with a `(xN)` counter, and the in-memory panel buffer is
-capped, so the visible log stays signal rather than noise.
+**Nhật ký ghi chuyển trạng thái, không ghi thăm dò.** Một dòng chỉ được ghi khi trạng thái của tài khoản thật sự đổi (`Đang khởi động → Đang chạy`, `→ Đã thoát`, một lỗi, một bước cập nhật), không bao giờ ghi theo lần làm mới định kỳ. Các dòng giống hệt nhau liên tiếp được gộp thành một mục với bộ đếm `(xN)`, và bộ đệm trong bộ nhớ của bảng có giới hạn, nên nhật ký hiển thị là tín hiệu chứ không phải nhiễu.
 
-The file is rotated by **renaming** to `zalo-launch.log.1`, `.2`, … once it passes
-256 KB, so the history is bounded but **nothing is ever deleted**.
+Tệp được xoay vòng bằng cách **đổi tên** thành `zalo-launch.log.1`, `.2`, … khi vượt 256 KB, nên lịch sử có giới hạn nhưng **không có gì bị xóa**.
 
-> **Why the manager now refuses a half-deleted Zalo.** Before launching, it checks
-> that the managed copy actually has its Electron runtime (below). If not, it says
-> so (and renames the broken folder aside) instead of launching something that dies
-> with no window.
+> **Vì sao bản Zalo bị xóa dở bị từ chối.** Trước khi chạy, bản được quản lý được kiểm tra xem có đủ runtime Electron không (xem bên dưới). Nếu thiếu, sẽ báo rõ (và thư mục hỏng được đổi tên sang bên) thay vì chạy một thứ rồi chết không có cửa sổ.
 
-### Install completeness check
+### Kiểm tra bản cài đầy đủ
 
-A managed copy (`_App\Zalo-<version>\…`) is only treated as usable when the
-Electron runtime is present: `Zalo.exe`, `icudtl.dat`, `v8_context_snapshot.bin`,
-`resources.pak`, the Chromium DLLs, the `locales\` folder and `resources\app.asar`.
-If any of those is missing — the exact state observed on this machine, where the
-loaders were removed **after** a good install — the manager **refuses** that copy
-with a clear reason and renames it aside (a rename, never a delete) before trying
-anything else. The check also gates the "already up to date" fast path, so an
-incomplete install is repaired rather than trusted.
+Một bản được quản lý (`_App\Zalo-<version>\…`) chỉ được coi là dùng được khi có đủ runtime Electron: `Zalo.exe`, `icudtl.dat`, `v8_context_snapshot.bin`, `resources.pak`, các DLL của Chromium, thư mục `locales\` và `resources\app.asar`. Nếu thiếu bất kỳ thứ nào — đúng tình trạng đã gặp trên máy thử, khi các tệp loader bị xóa mất **sau** một lần cài tốt — bản đó bị **từ chối** kèm lý do rõ ràng và được đổi tên sang bên (đổi tên, không xóa) trước khi thử bất cứ cách nào khác. Phép kiểm tra này cũng chặn đường tắt "đã là bản mới nhất", nên bản cài thiếu sẽ được sửa chứ không được tin tưởng.
 
-### Config persistence across a Deep Freeze reboot
+### Giữ cấu hình qua lần khởi động lại của Deep Freeze
 
-Under Deep Freeze, `%LOCALAPPDATA%\Zalo-Rust\config.json` on `C:` is wiped each
-reboot — and with it the knowledge of where your storage root is. Two ways out:
+Với Deep Freeze, `%LOCALAPPDATA%\Zalo-Rust\config.json` trên `C:` bị xóa sạch sau mỗi lần reboot — kéo theo việc mất thông tin thư mục lưu trữ nằm ở đâu. Có hai hướng xử lý:
 
-* **Portable mode (recommended).** Put a `config.json` (or an empty marker file
-  named `zalo-rust.portable`) **next to `zalo-manager.exe`**. When present, *all*
-  state lives beside the executable. The toolbar button
-  **"Chuyển cấu hình sang cạnh ứng dụng"** copies the current config next to the
-  exe and creates the marker for you. It **copies** — it never moves or deletes.
-* Otherwise the manager falls back to `%LOCALAPPDATA%\Zalo-Rust\config.json`, so
-  existing installs keep working unchanged.
+* **Chế độ portable (khuyến nghị).** Đặt một tệp `config.json` (hoặc tệp đánh dấu rỗng tên `zalo-rust.portable`) **cạnh `zalo-manager.exe`**. Khi có tệp này, *toàn bộ* trạng thái nằm cạnh tệp thực thi. Nút trên thanh công cụ **"Chuyển cấu hình sang cạnh ứng dụng"** sẽ sao chép cấu hình hiện tại ra cạnh exe và tạo tệp đánh dấu. Thao tác này **sao chép** — không di chuyển hay xóa.
+* Nếu không, hệ thống lùi về `%LOCALAPPDATA%\Zalo-Rust\config.json`, nên các bản cài cũ vẫn chạy y như trước.
 
-The manager shows a **persistent warning** whenever the active config path or the
-executable itself is on the system drive (`C:`): under Frozen Deep Freeze both
-are lost on reboot, so keep `zalo-manager.exe` **and** its `config.json` on the
-persistent drive.
+Một **cảnh báo thường trực** hiện khi đường dẫn cấu hình đang dùng hoặc chính tệp thực thi nằm trên ổ hệ thống (`C:`): dưới Deep Freeze ở trạng thái Frozen, cả hai đều mất sau reboot, nên cần để `zalo-manager.exe` **và** `config.json` trên ổ bền vững.
 
-> The per-account **autostart** value is stored in
-> `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which is on `C:`. Under
-> Frozen Deep Freeze that value is lost on every reboot. Re-enable the checkbox,
-> or put a shortcut to the manager in your Startup folder on the persistent drive.
+> Giá trị **autostart** của từng tài khoản được lưu ở `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, tức là nằm trên `C:`. Dưới Deep Freeze ở trạng thái Frozen, giá trị này mất sau mỗi lần reboot. Cần bật lại ô tick, hoặc đặt một shortcut của Manager vào thư mục Startup trên ổ bền vững.
 
-### Old versions and installers are never deleted
+### Phiên bản cũ và bộ cài không bao giờ bị xóa
 
-The manager **never** deletes a file or folder. Installed versions, downloaded
-installers, and even failed staging folders are all kept. To reclaim space,
-remove old `_App\Zalo-*` folders yourself — the toolbar's **"Mở thư mục _App"**
-button opens the folder for you. Deleting a folder the manager is not currently
-using is safe; the next version check simply reports a newer build as available.
+Không có tệp hay thư mục nào bị xóa. Các phiên bản đã cài, bộ cài đã tải, và cả thư mục staging thất bại đều được giữ lại. Muốn lấy lại dung lượng thì tự xóa các thư mục `_App\Zalo-*` cũ — nút **"Mở thư mục _App"** trên thanh công cụ mở sẵn thư mục đó. Xóa thư mục không đang được dùng là an toàn; lần kiểm tra phiên bản kế tiếp chỉ đơn giản báo có bản mới hơn.
 
-### What the installer writes to `C:`
+### Bộ cài ghi gì vào `C:`
 
-Zalo's own installer records two things in your user registry, regardless of
-where the program files go:
+Bộ cài của chính Zalo ghi hai thứ vào registry người dùng, bất kể tệp chương trình nằm ở đâu:
 
-* an entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`
-  (shown as `Zalo <version>` in *Apps & features*), and
+* một mục dưới `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall` (hiện là `Zalo <version>` trong *Apps & features*), và
 * `HKCU\Software\vng.zalo.pc\ImageTools`.
 
-The manager does not create these and cannot remove them without deleting
-registry data, which it will not do. Under Frozen Deep Freeze they are wiped on
-reboot anyway; the program files on the storage drive are unaffected.
+Hai mục này không do Manager tạo, và cũng không thể gỡ mà không xóa dữ liệu registry — điều không được phép làm. Dưới Deep Freeze ở trạng thái Frozen chúng cũng bị xóa sau reboot; tệp chương trình trên ổ lưu trữ không bị ảnh hưởng.
 
-**Everything else the manager does lands on the storage drive.** A full update
-with a `C:` audit confirmed the installer writes **no** `C:` files: `TEMP`, `TMP`,
-`LOCALAPPDATA`, `APPDATA` and `USERPROFILE` are all redirected into the staging
-scratch, so its temporary files appear under
-`_App\_staging\<stamp>\tmp` (the size used is logged). No
-`%LOCALAPPDATA%\Programs\Zalo` folder is created, and the pre-existing
-`%LOCALAPPDATA%\zalo-updater\installer.exe` is never touched.
+**Mọi thứ còn lại đều rơi vào ổ lưu trữ.** Một lần cập nhật đầy đủ kèm kiểm tra `C:` đã xác nhận bộ cài **không** ghi tệp nào lên `C:`: `TEMP`, `TMP`, `LOCALAPPDATA`, `APPDATA` và `USERPROFILE` đều được chuyển hướng vào vùng nháp staging, nên tệp tạm nằm dưới `_App\_staging\<stamp>\tmp` (dung lượng đã dùng được ghi log). Thư mục `%LOCALAPPDATA%\Programs\Zalo` không được tạo, và tệp có sẵn `%LOCALAPPDATA%\zalo-updater\installer.exe` không bị đụng tới.
 
-### The two sanctioned registry exceptions
+### Hai ngoại lệ registry được cho phép
 
-The manager contains exactly **two** deliberate registry writes, both narrow and
-documented in code:
+Chỉ có đúng **hai** thao tác ghi registry có chủ ý, cả hai đều hẹp và được ghi chú trong mã:
 
-1. **Its own autostart value** `HKCU\...\Run\ZaloRust` (plus the ability to remove
-   *only that value*). It never touches Zalo's own `Zalo` Run value.
-2. **A repair of Zalo's `Uninstall` key.** After a staging install is promoted,
-   Zalo's installer has left `UninstallString`, `InstallLocation` and `DisplayIcon`
-   pointing at the *staging* folder, which is renamed away and no longer exists.
-   The manager rewrites **only those three values** to the final
-   `_App\Zalo-<version>` path — and **only** when the current values already point
-   inside your storage root's `_App`. Every other value in that key is left
-   untouched.
+1. **Giá trị autostart riêng** `HKCU\...\Run\ZaloRust` (kèm khả năng xóa *chỉ giá trị đó*). Giá trị `Zalo` của chính Zalo không bao giờ bị đụng tới.
+2. **Sửa lại khóa `Uninstall` của Zalo.** Sau khi một bản cài staging được nâng cấp, bộ cài của Zalo để lại `UninstallString`, `InstallLocation` và `DisplayIcon` trỏ vào thư mục *staging* — thư mục này đã được đổi tên đi và không còn tồn tại. Chỉ **ba giá trị đó** được ghi lại thành đường dẫn cuối `_App\Zalo-<version>` — và **chỉ** khi các giá trị hiện tại đang trỏ vào trong `_App` của thư mục lưu trữ. Mọi giá trị khác trong khóa đều giữ nguyên.
 
-A known limitation: Zalo's `QuietUninstallString` also points at the deleted
-staging folder, but the specification permits rewriting only those three values,
-so it is **left as-is** and noted here rather than silently changed.
+Một hạn chế đã biết: `QuietUninstallString` của Zalo cũng trỏ vào thư mục staging đã mất, nhưng đặc tả chỉ cho phép sửa ba giá trị kể trên, nên giá trị này **được để nguyên** và ghi chú ở đây thay vì âm thầm thay đổi.
 
-### Troubleshooting
+### Xử lý sự cố
 
-| Symptom | What to do |
+| Triệu chứng | Cách xử lý |
 | --- | --- |
-| Version check fails ("Không kết nối được…") | You are offline or a proxy blocks `zalo.me`. The manager keeps working with the version you already have. |
-| Download is refused as "không nằm trong danh sách chính thức" | A redirect left the official `zalo.me` / `zadn.vn` domains. Retry; if it persists, VNG changed its CDN — use **"Dùng file ZaloSetup có sẵn"**. |
-| Signature check fails | The file is not signed by `VNG GROUP JSC`. Delete the downloaded `.exe` yourself and retry, or use a file you downloaded from `zalo.me` directly. |
-| "Không đủ dung lượng…" | Free space on the storage drive; the UI states how much is needed. |
-| The installer demands elevation | The app reports it and, as a last resort, re-launches it through UAC. Note the redirected environment may be lost in that case. |
-| Zalo shows *"Yêu cầu cập nhật ứng dụng"* | The manager already updates before launching and reacts if Zalo still complains. If it persists, use **"Kiểm tra"** then **"Cập nhật Zalo"** in the Zalo panel, and check the panel log. |
-| Update finished but a running account still uses the old version | Expected: the manager never swaps files under a running account. Close and reopen that account. |
-| Card says **"Đang chạy nhưng chưa thấy cửa sổ"** | The Zalo process is alive but made no window after 30 s. Click **"Hiện cửa sổ"** to find and restore it (even hidden/off-screen), or **"Dừng"** and update Zalo. |
-| Card says **"Đã thoát"** | Zalo exited on its own right after launch. The exit code and the last Zalo log lines are in the card's **"Chi tiết"**; check `zalo-launch.log`. A missing/half-deleted managed copy is refused with its own message — reinstall through **"Cập nhật Zalo"**. |
-| Zalo keeps running after I close Zalo-Rust | Intended. The manager launches Zalo detached and does not own it. To make closing the manager close Zalo too, enable **"Đóng Zalo khi thoát Manager"** in **Cài đặt**. |
-| Reopening the manager shows an account as **"Đang chạy"** without me starting it | Intended. The manager re-discovered the Zalo still running from the previous session by its `--user-data-dir`. Use **"Dừng"** on that account to end it. |
-| The Zalo panel says detection was **partial** | A running Zalo's command line could not be read (it is elevated or protected), so the manager matched it by exe path only and says so instead of guessing. |
-| A managed version is refused as incomplete | The manager found missing Electron runtime files in that `_App\Zalo-<version>` folder (the state Deep Freeze / a partial delete leaves). It is renamed aside; run **"Cập nhật Zalo"** to reinstall it. |
+| Kiểm tra phiên bản lỗi ("Không kết nối được…") | Đang offline hoặc proxy chặn `zalo.me`. Vẫn tiếp tục dùng bản đang có. |
+| Tải về bị từ chối với thông báo "không nằm trong danh sách chính thức" | Redirect đi ra ngoài các miền chính thức `zalo.me` / `zadn.vn`. Thử lại; nếu vẫn bị, có thể VNG đã đổi CDN — dùng **"Dùng file ZaloSetup có sẵn"**. |
+| Kiểm tra chữ ký thất bại | Tệp không được ký bởi `VNG GROUP JSC`. Tự xóa tệp `.exe` đã tải rồi thử lại, hoặc dùng tệp tải trực tiếp từ `zalo.me`. |
+| "Không đủ dung lượng…" | Giải phóng dung lượng trên ổ lưu trữ; giao diện cho biết cần bao nhiêu. |
+| Bộ cài đòi nâng quyền | Có báo, và như phương án cuối cùng sẽ chạy lại qua UAC. Lưu ý môi trường đã chuyển hướng có thể bị mất trong trường hợp này. |
+| Zalo hiện *"Yêu cầu cập nhật ứng dụng"* | Cập nhật đã được chạy trước khi mở, và có phản ứng nếu Zalo vẫn báo. Nếu vẫn còn, dùng **"Kiểm tra"** rồi **"Cập nhật Zalo"** trong bảng Zalo, và xem log của bảng. |
+| Cập nhật xong nhưng tài khoản đang chạy vẫn dùng bản cũ | Đúng như thiết kế: không bao giờ tráo tệp dưới chân một tài khoản đang chạy. Đóng rồi mở lại tài khoản đó. |
+| Thẻ báo **"Đang chạy nhưng chưa thấy cửa sổ"** | Tiến trình Zalo còn sống nhưng không tạo cửa sổ sau 30 giây. Bấm **"Hiện cửa sổ"** để tìm và khôi phục (kể cả khi ẩn/ngoài màn hình), hoặc **"Dừng"** rồi cập nhật Zalo. |
+| Thẻ báo **"Đã thoát"** | Zalo tự thoát ngay sau khi chạy. Mã thoát và các dòng log cuối của Zalo nằm trong **"Chi tiết"** của thẻ; xem `zalo-launch.log`. Bản được quản lý bị thiếu/xóa dở sẽ bị từ chối kèm thông báo riêng — cài lại qua **"Cập nhật Zalo"**. |
+| Đóng Zalo-Rust rồi Zalo vẫn chạy | Đúng như thiết kế. Zalo được khởi chạy tách rời và không thuộc quyền sở hữu của Manager. Muốn đóng Manager thì đóng luôn Zalo, bật **"Đóng Zalo khi thoát Manager"** trong **Cài đặt**. |
+| Mở lại Manager thấy tài khoản **"Đang chạy"** dù chưa bấm mở | Đúng như thiết kế. Zalo còn chạy từ phiên trước đã được nhận diện lại qua `--user-data-dir`. Dùng **"Dừng"** ở tài khoản đó để kết thúc. |
+| Bảng Zalo báo nhận diện **một phần** | Không đọc được dòng lệnh của một Zalo đang chạy (đang nâng quyền hoặc được bảo vệ), nên chỉ khớp theo đường dẫn exe và nói rõ điều đó thay vì đoán. |
+| Một phiên bản được quản lý bị từ chối vì không đầy đủ | Thư mục `_App\Zalo-<version>` đó thiếu các tệp runtime Electron (tình trạng Deep Freeze / xóa dở để lại). Thư mục được đổi tên sang bên; chạy **"Cập nhật Zalo"** để cài lại. |
 
+## Đóng Manager và Zalo
 
-## Closing the manager and Zalo
+Zalo được khởi chạy **tách hoàn toàn** khỏi Zalo-Rust: nhóm tiến trình riêng, không kế thừa pipe, không console, và không có handle nào từ Manager có thể làm Zalo sập. Mỗi cây tiến trình được quản lý vẫn được theo dõi bằng một **Job Object** của Windows, nhưng job này cố ý **không** có `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, nên đóng handle của job không bao giờ kết thúc được tiến trình nào.
 
-Zalo is started **fully detached** from Zalo-Rust: a separate process group with
-no inherited pipes, no console, and no handle from the manager that can take it
-down. Each managed tree is still tracked with a Windows **Job Object**, but that
-job deliberately has **no** `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so closing the
-job handle can never end a process.
+Hệ quả ngược hẳn hành vi cũ:
 
-The consequence is the opposite of the old behaviour:
+> **Đóng Zalo-Rust thì Zalo vẫn chạy.** Manager là bộ khởi chạy và bộ giám sát, không phải chủ sở hữu các cuộc trò chuyện.
 
-> **Closing Zalo-Rust leaves Zalo running.** The manager is a launcher and a
-> monitor, not the owner of your chats.
+Khi mở lại Manager, các tiến trình Zalo đang chạy sẵn được *nhận diện lại* bằng cách khớp `--user-data-dir` của từng tài khoản, nên thẻ hiện **`Đang chạy`** ngay lập tức và không tài khoản nào bị mở hai lần. (Tài khoản ở chế độ QR được khớp qua thư mục phiên tạm mới nhất của nó.) Nếu không đọc được dòng lệnh của một tiến trình nào đó, sẽ báo nhận diện *một phần* thay vì đoán.
 
-When you reopen the manager it *re-discovers* the Zalo processes that are already
-running by matching each account's `--user-data-dir`, so their cards show
-**`Đang chạy`** immediately and no account is started twice. (Accounts left in QR
-mode are matched through their newest ephemeral session directory.) If a command
-line cannot be read for some process, the manager says detection was *partial*
-rather than guessing.
+**"Dừng"** ở một tài khoản vẫn kết thúc đúng toàn bộ cây tiến trình của tài khoản đó — và không gì khác. Các tài khoản còn lại tiếp tục chạy.
 
-**"Dừng"** on one account still ends exactly that account's whole process tree —
-and nothing else. Other accounts keep running.
+```mermaid
+flowchart LR
+    A[Đóng Zalo-Rust] --> B{Đóng Zalo khi thoát Manager?}
+    B -- Tắt - mặc định --> C[Zalo vẫn chạy<br/>mở lại sẽ nhận diện lại]
+    B -- Bật --> D[Zalo do Manager khởi chạy<br/>bị đóng theo]
+```
 
 ### "Đóng Zalo khi thoát Manager"
 
-If you *do* want the manager to close Zalo when it exits, turn on
-**"Đóng Zalo khi thoát Manager"** in **Cài đặt**. It is **off by default**, and it
-is the only setting that makes the manager terminate Zalo on exit. The choice is
-saved to `config.json` (`close_zalo_on_exit`).
+Nếu *muốn* đóng Zalo khi Manager thoát, bật **"Đóng Zalo khi thoát Manager"** trong **Cài đặt**. Tùy chọn này **mặc định tắt**, và là thiết lập duy nhất khiến Zalo bị kết thúc khi thoát. Lựa chọn được lưu vào `config.json` (`close_zalo_on_exit`).
 
-### Elevation
+### Quyền nâng cao (Elevation)
 
-Managed `Zalo.exe` instances inherit the manager's elevation level. If you start
-Zalo-Rust as Administrator, every Zalo window it opens is elevated too. For
-day-to-day use, start it normally. The single-instance channel is secured with a
-per-user descriptor, so a shortcut started at the user's normal level can still
-reach an elevated manager run by the same user — and no other account on the
-machine can talk to it at all.
+Các `Zalo.exe` được quản lý kế thừa mức quyền của Manager. Nếu Zalo-Rust được chạy bằng Administrator, mọi cửa sổ Zalo mở ra cũng ở mức quyền cao. Dùng hằng ngày nên chạy bình thường. Kênh single-instance được bảo vệ bằng descriptor theo từng người dùng, nên một shortcut chạy ở quyền thường vẫn liên lạc được với Manager đang chạy ở quyền cao của cùng người dùng đó — và không tài khoản nào khác trên máy liên lạc được với nó.
 
 ## Build
 
 ```powershell
-# one-time: Rust toolchain
+# một lần: bộ công cụ Rust
 winget install Rustlang.Rustup
 
-# release binary + standalone installer (auto-installs Inno Setup 6 if missing)
+# file release + bộ cài độc lập (tự cài Inno Setup 6 nếu thiếu)
 .\build_installer.ps1
 ```
 
-The build needs a linker and a resource compiler, both supplied by the same
-toolchain:
+Build cần một linker và một trình biên dịch resource, cả hai do cùng bộ công cụ cung cấp:
 
-- **MSVC** (recommended): `rustup default stable-x86_64-pc-windows-msvc` plus
-  Visual Studio Build Tools with the C++ workload. `rc.exe` comes from the
-  Windows SDK.
-- **GNU**: a complete `mingw-w64` binutils. A self-contained Rust toolchain whose
-  bundled `dlltool`/`windres` is incomplete cannot link, so use a full install.
+- **MSVC** (khuyến nghị): `rustup default stable-x86_64-pc-windows-msvc` cùng Visual Studio Build Tools với workload C++. `rc.exe` đến từ Windows SDK.
+- **GNU**: bộ `mingw-w64` binutils đầy đủ. Bộ công cụ Rust tự chứa mà `dlltool`/`windres` đi kèm không đầy đủ thì không link được, nên cần cài đầy đủ.
 
-Outputs:
+Kết quả:
 
-- `target\release\zalo-manager.exe` — the application
-- `dist\Zalo-Rust-Setup.exe` — the standalone installer
+- `target\release\zalo-manager.exe` — ứng dụng
+- `dist\Zalo-Rust-Setup.exe` — bộ cài độc lập
 
-## Layout
+## Cấu trúc mã nguồn
 
 ```
 src/
-  main.rs          entry point, CLI parsing, single-instance forwarding, icon
-  cli.rs           strict command-line parser (+ tests)
-  config.rs        JSON configuration (accounts, storage root, autostart, managed Zalo)
-  portable.rs      portable mode: config beside the exe, system-drive warning
-  app_install.rs   _App layout, version parse/compare, staging promote/rename-aside,
-                   install completeness check (Electron runtime files)
-  update.rs        update worker: version check, download, install, smoke, rollback
-  launch_health.rs pure launch state machine (Starting/Running/AliveNoWindow/Exited)
-  launch_log.rs    zalo-launch.log (exe/args/env/PID + outcome), rename rotation,
-                   DedupeLog (consecutive-duplicate collapsing for the panel)
-  net_winhttp.rs   WinHTTP (HEAD + streaming download), allow-listed redirects
-  signature.rs     Authenticode verification, publisher-CN gate
-  installer.rs     silent `/S /D=` invocation, redirected env, leftover cleanup
-  smoke.rs         post-install launch verification
-  paths.rs         whitelist validation, safe directory creation, folder filtering
-  shortcut.rs      Desktop .lnk creation/verification, filename sanitizer
-  autostart.rs     HKCU\...\Run value, Task Manager ("StartupApproved") state
-  autostart_plan.rs delayed, retrying, one-at-a-time startup plan (worker thread)
-  ipc.rs           per-user named pipe: forwarding a launch to the running manager
-  avatar.rs        pure-Rust avatar decoding + cached egui textures
-  wdir.rs          read-only working-directory helpers
-  zalo.rs          Zalo.exe resolution (custom / managed / auto), detached isolated
-                   launching, re-discovery by --user-data-dir, tracking Job Object
-  win32.rs         HWND discovery, window raising/recovery, single-instance mutex, pipe DACL,
-                   process image/command-line queries, PID-reuse-safe tree matching
-  win32_stub.rs    non-Windows stubs so `cargo check` works off Windows
-  accounts.rs      account lifecycle, instance tracking, launch policy, health, tiling
-  ui.rs            eframe/egui application
-  ui_theme.rs      colors + Vietnamese fonts
-  widgets.rs       account cards (avatar, status badge, controls)
+  main.rs          điểm vào, phân tích CLI, chuyển tiếp single-instance, icon
+  cli.rs           bộ phân tích dòng lệnh chặt chẽ (+ test)
+  config.rs        cấu hình JSON (tài khoản, thư mục lưu trữ, autostart, Zalo được quản lý)
+  portable.rs      chế độ portable: cấu hình cạnh exe, cảnh báo ổ hệ thống
+  app_install.rs   bố cục _App, đọc/so sánh phiên bản, nâng cấp staging/đổi tên sang bên,
+                   kiểm tra bản cài đầy đủ (các tệp runtime Electron)
+  update.rs        luồng cập nhật: kiểm tra phiên bản, tải, cài, smoke, quay lui
+  launch_health.rs máy trạng thái khởi chạy thuần (Starting/Running/AliveNoWindow/Exited)
+  launch_log.rs    zalo-launch.log (exe/args/env/PID + kết quả), xoay vòng bằng đổi tên,
+                   DedupeLog (gộp các dòng trùng liên tiếp cho bảng)
+  net_winhttp.rs   WinHTTP (HEAD + tải dạng stream), redirect theo danh sách cho phép
+  signature.rs     xác minh Authenticode, chặn theo CN của publisher
+  installer.rs     gọi `/S /D=` im lặng, môi trường chuyển hướng, dọn phần thừa
+  smoke.rs         kiểm tra khởi chạy sau khi cài
+  paths.rs         kiểm tra danh sách cho phép, tạo thư mục an toàn, lọc thư mục
+  shortcut.rs      tạo/kiểm chứng .lnk trên Desktop, làm sạch tên tệp
+  autostart.rs     giá trị HKCU\...\Run, trạng thái Task Manager ("StartupApproved")
+  autostart_plan.rs kế hoạch khởi động trễ, có thử lại, từng tài khoản một (luồng nền)
+  ipc.rs           named pipe theo người dùng: chuyển yêu cầu mở tới Manager đang chạy
+  avatar.rs        giải mã avatar thuần Rust + texture egui có cache
+  wdir.rs          tiện ích thư mục làm việc chỉ-đọc
+  zalo.rs          xác định Zalo.exe (tùy chỉnh / được quản lý / tự động), khởi chạy tách rời
+                   và cô lập, nhận diện lại theo --user-data-dir, Job Object theo dõi
+  win32.rs         tìm HWND, đưa cửa sổ lên/khôi phục, mutex single-instance, DACL của pipe,
+                   truy vấn image/dòng lệnh tiến trình, khớp cây tiến trình an toàn với PID tái sử dụng
+  win32_stub.rs    stub ngoài Windows để `cargo check` chạy được trên hệ điều hành khác
+  accounts.rs      vòng đời tài khoản, theo dõi phiên bản chạy, chính sách khởi chạy, sức khỏe, xếp cửa sổ
+  ui.rs            ứng dụng eframe/egui
+  ui_theme.rs      màu sắc + phông chữ tiếng Việt
+  widgets.rs       thẻ tài khoản (avatar, huy hiệu trạng thái, nút điều khiển)
 tests/
-  cli_scenarios.rs dev-only, #[ignore]d end-to-end scenarios (scratch-only)
+  cli_scenarios.rs chỉ dùng khi phát triển, các kịch bản đầu-cuối bị #[ignore] (chỉ trong thư mục nháp)
 installer/
-  zalo_rust.iss    Inno Setup 6 script
+  zalo_rust.iss    script Inno Setup 6
 build_installer.ps1
 ```
 
-## Configuration file
+## Tệp cấu hình
 
-`%LOCALAPPDATA%\Zalo-Rust\config.json` (or, in **portable mode**, `config.json`
-next to `zalo-manager.exe`):
+`%LOCALAPPDATA%\Zalo-Rust\config.json` (hoặc, ở **chế độ portable**, `config.json` cạnh `zalo-manager.exe`):
 
 ```json
 {
@@ -526,55 +371,40 @@ next to `zalo-manager.exe`):
 }
 ```
 
-Every field added for the managed-Zalo feature is `#[serde(default)]`, so a
-configuration written by an earlier build loads unchanged:
+Mọi trường thêm vào cho tính năng Zalo được quản lý đều là `#[serde(default)]`, nên cấu hình do bản build cũ ghi vẫn nạp được nguyên vẹn:
 
-* `zalo_app_mode` — `"auto"` (prefer a managed `_App` copy, fall back to a custom
-  path, then auto-detect) or `"custom"` (always use `zalo_exe_path`).
-* `zalo_version` — the selected installed version, e.g. `"26.11.20"`.
-* `update_check_enabled` — run the background version check (default `true`).
-* `auto_update` — install a newer build automatically (default `false`; never
-  runs while accounts are open).
-* `last_update_check` — Unix seconds of the last successful check.
-* `close_zalo_on_exit` — close every Zalo the manager started when the manager
-  exits (default `false`; Zalo otherwise keeps running).
-* `zalo_panel_show_log` — whether the Zalo panel shows the detailed log
-  (default `false`; the compact panel is the default view).
+* `zalo_app_mode` — `"auto"` (ưu tiên bản `_App` được quản lý, lùi về đường dẫn tùy chỉnh, rồi tự dò) hoặc `"custom"` (luôn dùng `zalo_exe_path`).
+* `zalo_version` — phiên bản đã cài được chọn, ví dụ `"26.11.20"`.
+* `update_check_enabled` — chạy kiểm tra phiên bản nền (mặc định `true`).
+* `auto_update` — tự cài bản mới hơn (mặc định `false`; không bao giờ chạy khi còn tài khoản đang mở).
+* `last_update_check` — thời điểm (giây Unix) của lần kiểm tra thành công gần nhất.
+* `close_zalo_on_exit` — đóng mọi Zalo do Manager khởi chạy khi Manager thoát (mặc định `false`; nếu không thì Zalo vẫn tiếp tục chạy).
+* `zalo_panel_show_log` — bảng Zalo có hiện nhật ký chi tiết hay không (mặc định `false`; dạng gọn là mặc định).
 
-`autostart` defaults to `false`, so a configuration written by an earlier build
-loads unchanged.
+`autostart` mặc định là `false`, nên cấu hình do bản build cũ ghi vẫn nạp được nguyên vẹn.
 
-### If the file is damaged
+### Khi tệp bị hỏng
 
-A `config.json` that exists but cannot be parsed is **copied to
-`config.json.unreadable` before anything else happens**, and the app then starts
-with a fresh, empty configuration. The copy is additive — the original is never
-removed or renamed — so a hand-edited mistake can always be recovered by hand.
+Một `config.json` tồn tại nhưng không phân tích được sẽ được **sao chép sang `config.json.unreadable` trước mọi việc khác**, rồi mới khởi động với cấu hình mới trống. Bản sao này mang tính bổ sung — bản gốc không bị gỡ hay đổi tên — nên lỗi do sửa tay luôn khôi phục thủ công được.
 
-A leading UTF-8 BOM is tolerated on purpose: Notepad and PowerShell's
-`Set-Content -Encoding UTF8` both add one, and without this the accounts would be
-silently discarded.
+Dấu BOM UTF-8 ở đầu tệp được chấp nhận có chủ ý: Notepad và `Set-Content -Encoding UTF8` của PowerShell đều thêm BOM, và nếu không xử lý thì các tài khoản sẽ bị loại bỏ trong im lặng.
 
-## Development-only escape hatches
+## Công cụ chỉ dành cho phát triển
 
-Three environment variables exist **only** so the automated scenarios in
-`tests/cli_scenarios.rs` can run without touching the real machine. They are not
-part of the supported interface:
+Các biến môi trường dưới đây tồn tại **chỉ** để các kịch bản tự động trong `tests/cli_scenarios.rs` chạy mà không đụng tới máy thật. Chúng không thuộc giao diện được hỗ trợ chính thức:
 
-| Variable | Effect |
+| Biến | Tác dụng |
 | --- | --- |
-| `ZALO_RUST_DESKTOP_DIR` | Write shortcuts into this folder instead of the real Desktop. |
-| `ZALO_RUST_RUN_KEY` | Use this `HKCU` sub-key instead of `...\CurrentVersion\Run`. |
-| `ZALO_RUST_STARTUP_APPROVED_KEY` | Use this sub-key instead of `...\StartupApproved\Run`. |
-| `ZALO_RUST_UPDATE_PROBE` | Run the real version check headlessly, write `check.txt` into this folder, and exit. Used to verify the network path. |
-| `ZALO_RUST_UPDATE_INSTALL` | Drive the whole real install pipeline headlessly into this storage root, then exit. Used to verify the install path. |
+| `ZALO_RUST_DESKTOP_DIR` | Ghi shortcut vào thư mục này thay vì Desktop thật. |
+| `ZALO_RUST_RUN_KEY` | Dùng khóa con `HKCU` này thay cho `...\CurrentVersion\Run`. |
+| `ZALO_RUST_STARTUP_APPROVED_KEY` | Dùng khóa con này thay cho `...\StartupApproved\Run`. |
+| `ZALO_RUST_UPDATE_PROBE` | Chạy kiểm tra phiên bản thật ở chế độ không giao diện, ghi `check.txt` vào thư mục này rồi thoát. Dùng để xác minh đường mạng. |
+| `ZALO_RUST_UPDATE_INSTALL` | Chạy toàn bộ quy trình cài thật ở chế độ không giao diện vào thư mục lưu trữ này rồi thoát. Dùng để xác minh đường cài đặt. |
 
-Run those scenarios with:
+Chạy các kịch bản đó bằng:
 
 ```powershell
 cargo test --test cli_scenarios -- --ignored --nocapture
 ```
 
-They write only into a unique `%TEMP%` scratch directory, never touch the real
-`Run` key or the real Desktop, never launch a real `Zalo.exe`, and delete
-nothing — not even their own scratch directory.
+Chúng chỉ ghi vào một thư mục nháp `%TEMP%` duy nhất, không đụng tới khóa `Run` thật hay Desktop thật, không chạy `Zalo.exe` thật, và không xóa gì — kể cả thư mục nháp của chính chúng.
